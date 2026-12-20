@@ -616,6 +616,16 @@ karaokeBtn.addEventListener('click', async () => {
   }
   const path = result?.url ? parseTrackUrl(result.url)?.path : null;
   if (!result?.url || !path) return;
+  // Ready lyrics without timings (Genius etc.): karaoke needs to know when each line is sung, so the
+  // track is recognized first, the lyrics are fitted to the audio, and karaoke starts by itself after that.
+  if (result.synced === false && result.alignedBy !== 'audio') {
+    await chrome.storage.local.set({ karaokeAfter: { path, at: Date.now() } });
+    urlInput.value = result.url;
+    forceScan = true;
+    await startLink(new Event('submit'));
+    setNote(t('karaokeSyncing'));
+    return render();
+  }
   busy = true;
   render();
   const res = await chrome.runtime.sendMessage({ type: 'KARAOKE_OPEN', url: result.url, path }).catch((e) => ({ ok: false, error: String(e) }));

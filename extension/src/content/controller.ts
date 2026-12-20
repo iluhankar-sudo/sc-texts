@@ -735,6 +735,22 @@ export class Controller {
     await this.saveResult();
     this.set({ status: 'idle', message: t('done') });
     chrome.runtime.sendMessage({ type: 'STOP_CAPTURE' }).catch(() => {});
+    await this.karaokeAfterSync();
+  }
+
+  /** The 🎤 button asked to sync ready lyrics first: now that they have timings, start karaoke. */
+  private async karaokeAfterSync() {
+    const { karaokeAfter } = (await chrome.storage.local.get('karaokeAfter').catch(() => ({}))) as {
+      karaokeAfter?: { path: string; at: number };
+    };
+    if (!karaokeAfter || !this.linkPath || !isSameTrack(karaokeAfter.path, this.linkPath)) return;
+    await chrome.storage.local.remove('karaokeAfter').catch(() => {});
+    if (Date.now() - karaokeAfter.at > 20 * 60 * 1000) return;
+    this.log('starting karaoke after syncing the lyrics');
+    // Let the capture stop first, then open karaoke for this track (this tab, from the start).
+    setTimeout(() => {
+      chrome.runtime.sendMessage({ type: 'KARAOKE_OPEN', url: `https://soundcloud.com${karaokeAfter.path}`, path: karaokeAfter.path }).catch(() => {});
+    }, 800);
   }
 
   private async saveResult() {
