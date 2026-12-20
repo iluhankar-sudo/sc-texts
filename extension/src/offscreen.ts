@@ -582,18 +582,32 @@ async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
       draft: whisper.segments.map((s) => s.text.trim()).join('\n'),
       fragment: true,
     };
-    const body = JSON.stringify(buildGeminiRequest(toBase64(new Uint8Array(c.wav)), meta));
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30000);
-    let json: unknown;
-    try {
-      const r = await fetch(ep.url, { method: 'POST', signal: ctrl.signal, headers: { ...ep.headers, 'Content-Type': 'application/json' }, body });
-      json = await r.json().catch(() => null);
-      if (!r.ok) throw new Error(`HTTP ${r.status}: ${((json as { error?: { message?: string } } | null)?.error?.message ?? '').slice(0, 100)}`);
-    } finally {
-      clearTimeout(timer);
+    const audio = toBase64(new Uint8Array(c.wav));
+    // While the track plays there is time for the accurate (slower) models; the last window is checked by the
+    // fast ones so the lyrics are ready right after the track ends. If the accurate ones are overloaded or out
+    // of quota, the fast ones take over.
+    const tiers: ('best' | 'fast')[] = c.last ? ['fast'] : ['best', 'fast'];
+    let res: ReturnType<typeof parseGeminiLyrics> = { ok: false, error: 'no reply' };
+    let model = '';
+    const t0 = performance.now();
+    for (const tier of tiers) {
+      const body = JSON.stringify(buildGeminiRequest(audio, { ...meta, ...(tier === 'fast' ? { thinking: 'low' as const } : {}) }));
+      try {
+        const r = await fetch(`${ep.url}?tier=${tier}`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(tier === 'best' ? 34000 : 17000),
+          headers: { ...ep.headers, 'Content-Type': 'application/json' },
+          body,
+        });
+        const json = await r.json().catch(() => null);
+        model = r.headers.get('X-Gemini-Model') ?? tier;
+        res = r.ok ? parseGeminiLyrics(json) : { ok: false, error: `HTTP ${r.status}: ${((json as { error?: { message?: string } } | null)?.error?.message ?? '').slice(0, 140)}` };
+      } catch (e) {
+        res = { ok: false, error: `${tier}: ${String(e).slice(0, 80)}` };
+      }
+      if (res.ok) break;
+      send({ type: 'GEMINI_NOTE', error: `${tier} failed - ${res.error}` });
     }
-    const res = parseGeminiLyrics(json);
     if (!res.ok) throw new Error(res.error);
     const al = alignLyrics(
       res.lines,
@@ -602,6 +616,7 @@ async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
     );
     if (!al) throw new Error('gemini text does not match the audio window');
     geminiFails = 0;
+    send({ type: 'GEMINI_NOTE', error: `ok: ${model}, ${((performance.now() - t0) / 1000).toFixed(1)} s, ${res.lines.length} lines` });
     send({
       type: 'CHUNK_RESULT',
       epoch: c.epoch,

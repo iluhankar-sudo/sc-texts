@@ -47,7 +47,7 @@ export default {
 
     if (url.pathname === '/v1/audio/transcriptions') return transcribe(request, env);
     if (url.pathname === '/v1/chat/completions') return chat(request, env);
-    if (url.pathname === '/v1/gemini') return gemini(request, env);
+    if (url.pathname === '/v1/gemini') return gemini(request, env, url);
     return fail(404, 'not found');
   },
 };
@@ -107,25 +107,52 @@ async function chat(request, env) {
 /**
  * Gemini lyrics transcription: the extension sends a ready generateContent body (audio + instructions),
  * the proxy adds the key and picks the model. The body is forwarded as is, without parsing (it is several MB
- * and parsing it would cost Worker CPU time). If a model is unavailable (404), the next one in GEMINI_MODELS is tried.
+ * and parsing it would cost Worker CPU time).
+ *
+ * Two tiers (?tier=best|fast), each a chain of models. Gemini models are often overloaded (503), out of
+ * the free quota (429), retired (404) or simply hang, so on any of these the next model is tried, within
+ * an overall time budget. "best" is accurate but slower (flash), "fast" answers in a few seconds (flash-lite).
  */
-async function gemini(request, env) {
+const GEMINI_TIERS = {
+  best: { models: 'gemini-3.5-flash,gemini-flash-latest,gemini-3.8-flash', budgetMs: 30000 },
+  fast: { models: 'gemini-flash-lite-latest,gemini-3.5-flash-lite,gemini-3.1-flash-lite', budgetMs: 14000 },
+};
+const RETRY_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
+
+async function gemini(request, env, url) {
   if (!env.GEMINI_KEY) return fail(503, 'gemini is not configured (GEMINI_KEY)');
   const len = Number(request.headers.get('Content-Length') || 0);
   if (len > MAX_AUDIO_BYTES) return fail(413, 'request is too large (max 25 MB)');
   const body = await request.arrayBuffer();
   if (body.byteLength > MAX_AUDIO_BYTES) return fail(413, 'request is too large (max 25 MB)');
-  const models = list(env.GEMINI_MODELS, 'gemini-flash-latest,gemini-2.5-flash');
-  let last = null;
+  const tierName = url?.searchParams.get('tier') === 'fast' ? 'fast' : 'best';
+  const tier = GEMINI_TIERS[tierName];
+  const models = list(tierName === 'fast' ? env.GEMINI_FAST_MODELS : env.GEMINI_MODELS, tier.models);
+  const deadline = Date.now() + tier.budgetMs;
+  const tried = [];
   for (const model of models) {
-    last = await forward(`${GEMINI}/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'x-goog-api-key': env.GEMINI_KEY, 'Content-Type': 'application/json' },
-      body,
-    });
-    if (last.status !== 404) return last;
+    const left = deadline - Date.now();
+    if (left < 1500) break;
+    let r;
+    try {
+      r = await fetch(`${GEMINI}/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': env.GEMINI_KEY, 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(left),
+      });
+    } catch (e) {
+      tried.push(`${model}: ${e?.name === 'TimeoutError' ? 'timeout' : 'unreachable'}`);
+      continue;
+    }
+    if (r.ok || !RETRY_STATUSES.has(r.status)) {
+      const headers = { 'Content-Type': r.headers.get('Content-Type') || 'application/json', 'X-Gemini-Model': model, ...cors };
+      return new Response(r.body, { status: r.status, headers });
+    }
+    tried.push(`${model}: ${r.status}`);
+    await r.body?.cancel().catch(() => {});
   }
-  return last ?? fail(502, 'no gemini model available');
+  return fail(503, `no gemini model answered (${tierName}): ${tried.join(', ') || 'no time left'}`);
 }
 
 async function forward(url, init) {

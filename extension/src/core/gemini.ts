@@ -18,6 +18,8 @@ export interface GeminiMeta {
   glossary: string[];
   /** A short fragment of the song (live checking during playback), not the whole track. */
   fragment?: boolean;
+  /** Thinking level for the fast (flash-lite) models: "low" makes them more careful at little cost. */
+  thinking?: 'low';
 }
 
 const SYSTEM =
@@ -57,6 +59,7 @@ export function buildGeminiRequest(wavBase64: string, meta: GeminiMeta) {
       temperature: 0,
       responseMimeType: 'application/json',
       responseSchema: { type: 'OBJECT', properties: { lines: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['lines'] },
+      ...(meta.thinking ? { thinkingConfig: { thinkingLevel: meta.thinking } } : {}),
     },
     // Lyrics often contain profanity and violent or sexual words - they must not be blocked.
     safetySettings: [

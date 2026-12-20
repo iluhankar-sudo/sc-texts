@@ -58,12 +58,13 @@ test('health and CORS preflight', async () => {
   assert.equal((await worker.fetch(new Request('https://p.example/v1/audio/transcriptions', { method: 'OPTIONS' }), env())).status, 204);
 });
 
-test('gemini: key added, body forwarded as is, falls back to the next model on 404', async () => {
+test('gemini: key added, body forwarded as is, falls back along the tier chain', async () => {
   calls.length = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init });
-    if (String(url).includes('/gemini-flash-latest:')) return new Response('{"error":{"message":"not found"}}', { status: 404 });
+    if (String(url).includes('/gemini-3.5-flash:')) return new Response('{"error":{"message":"high demand"}}', { status: 503 });
+    if (String(url).includes('/gemini-flash-lite-latest:')) return new Response('{"error":{"message":"quota"}}', { status: 429 });
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"lines":["a"]}' }] } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   try {
@@ -71,10 +72,17 @@ test('gemini: key added, body forwarded as is, falls back to the next model on 4
     assert.equal((await worker.fetch(post('/v1/gemini', body), env())).status, 503); // no GEMINI_KEY
     const r = await worker.fetch(post('/v1/gemini', body), env({ GEMINI_KEY: 'g_test' }));
     assert.equal(r.status, 200);
+    assert.equal(r.headers.get('X-Gemini-Model'), 'gemini-flash-latest');
     assert.equal(calls.length, 2);
-    assert.match(String(calls[1].url), /gemini-2\.5-flash:generateContent$/);
+    assert.match(String(calls[1].url), /gemini-flash-latest:generateContent$/);
     assert.equal(calls[1].init.headers['x-goog-api-key'], 'g_test');
     assert.equal(new TextDecoder().decode(calls[1].init.body), body);
+    // fast tier: lite models only
+    calls.length = 0;
+    const f = await worker.fetch(post('/v1/gemini?tier=fast', body), env({ GEMINI_KEY: 'g_test' }));
+    assert.equal(f.status, 200);
+    assert.equal(f.headers.get('X-Gemini-Model'), 'gemini-3.5-flash-lite');
+    assert.ok(calls.every((c) => /lite/.test(String(c.url))));
   } finally {
     globalThis.fetch = realFetch;
   }
