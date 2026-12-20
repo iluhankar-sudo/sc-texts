@@ -1,0 +1,33 @@
+name: Gemini diagnostics (temporary)
+on:
+  push:
+    branches: [diag-gemini]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    env:
+      PROXY: ${{ vars.PROXY_URL || 'https://sc-texts-proxy.220707.workers.dev' }}
+      APP_TOKEN: ${{ secrets.APP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: New request format through the proxy
+        working-directory: extension
+        run: |
+          sudo apt-get install -y -qq espeak-ng >/dev/null 2>&1
+          espeak-ng -v ru -s 140 -w /tmp/s.wav "Мы летим над ночной Москвой. И никто не знает куда. Мы летим над ночной Москвой."
+          cat > t.mjs <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { buildGeminiRequest, parseGeminiLyrics } from './src/core/gemini.ts';
+          const b64 = readFileSync('/tmp/s.wav').toString('base64');
+          for (const [tier, thinking] of [['fast', 'low'], ['best', undefined]]) {
+            const body = JSON.stringify(buildGeminiRequest(b64, { title: 'INSOMNIA', artist: 'goth sport', language: null, draft: 'we let him not noch no muscle', glossary: [], fragment: true, thinking }));
+            const t0 = Date.now();
+            const r = await fetch(`${process.env.PROXY}/v1/gemini?tier=${tier}`, { method: 'POST', headers: { 'X-SC-Texts': process.env.APP_TOKEN, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(50000) }).catch((e) => ({ ok: false, status: String(e), headers: new Map(), json: async () => null }));
+            const j = await r.json().catch(() => null);
+            console.log(`tier=${tier} HTTP ${r.status} ${((Date.now() - t0) / 1000).toFixed(1)} s model=${r.headers.get?.('X-Gemini-Model')}`);
+            console.log('  ' + JSON.stringify(r.ok ? parseGeminiLyrics(j) : j).slice(0, 400));
+          }
+          JS
+          node --experimental-strip-types t.mjs
