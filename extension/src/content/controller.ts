@@ -655,7 +655,7 @@ export class Controller {
       this.set({ message: t('almostDone') });
       await new Promise<void>((res) => {
         this.idleWaiter = res;
-        setTimeout(res, 40000);
+        setTimeout(res, 25000);
       });
       this.log(`gemini checked ${this.geminiChunks} windows`);
     }
