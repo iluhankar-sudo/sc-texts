@@ -11,7 +11,7 @@ import { fromAudioShakeJson, fromSrt } from './core/audioshake.ts';
 import type { Config, TranscribeResponse } from './core/types.ts';
 import { t } from './core/i18n.ts';
 import { geminiEndpoint, groqEndpoint } from './core/config.ts';
-import { buildGeminiRequest, parseGeminiLyrics, toBase64, type GeminiMeta } from './core/gemini.ts';
+import { buildGeminiRequest, parseGeminiLyrics, placeGeminiLines, toBase64, type GeminiMeta } from './core/gemini.ts';
 import { alignLyrics } from './core/align.ts';
 import { glossaryFor } from './core/vocab.ts';
 
@@ -580,7 +580,8 @@ function maybeIdle() {
 async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
   const ep = geminiEndpoint();
   const words = whisper.segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0);
-  if (!ep || geminiFails >= 3 || words < 3) return;
+  // Gemini listens even when Whisper heard almost nothing: it often catches what Whisper missed.
+  if (!ep || geminiFails >= 3 || (words === 0 && c.durationSec < 8)) return;
   geminiPending++;
   send({ type: 'GEMINI_STARTED' });
   try {
@@ -620,12 +621,16 @@ async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
       send({ type: 'GEMINI_NOTE', error: `${tier} failed - ${res.error}` });
     }
     if (!res.ok) throw new Error(res.error);
+    if (!res.lines.length) return; // nothing is sung here
+    // Gemini's text onto Whisper's word timings; if they don't match (Whisper heard too little or in the
+    // wrong language), Gemini's own line times or an even spread over the window - its text is the better one.
     const al = alignLyrics(
       res.lines,
       whisper.segments.map((s) => ({ start: s.start, end: s.end, text: s.text, words: s.words })),
       0.3,
     );
-    if (!al) throw new Error('gemini text does not match the audio window');
+    const placed = al ? al.lines : placeGeminiLines(res.lines, res.starts, whisper.segments, c.durationSec);
+    if (!al) send({ type: 'GEMINI_NOTE', error: 'text did not match Whisper - using Gemini timings' });
     geminiFails = 0;
     send({ type: 'GEMINI_NOTE', error: `ok: ${model}, ${((performance.now() - t0) / 1000).toFixed(1)} s, ${res.lines.length} lines` });
     send({
@@ -639,7 +644,7 @@ async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
       gemini: true,
       response: {
         ...whisper,
-        segments: al.lines.map((l) => ({ start: l.start, end: l.end, text: l.text, words: l.words ?? [], no_speech_prob: 0, avg_logprob: -0.1, compression_ratio: 1 })),
+        segments: placed.map((l) => ({ start: l.start, end: l.end, text: l.text, words: l.words ?? [], no_speech_prob: 0, avg_logprob: -0.1, compression_ratio: 1 })),
       },
     });
   } catch (e) {

@@ -673,8 +673,10 @@ test('gemini: request carries the audio and context; reply is parsed into lines'
   assert.ok(parts[1]!.text!.includes('Night Drive') && parts[1]!.text!.includes('Russian') && parts[1]!.text!.includes('флекс'));
   assert.equal(req.generationConfig.responseMimeType, 'application/json');
   const reply = (text: string, finishReason = 'STOP') => ({ candidates: [{ content: { parts: [{ text }] }, finishReason }] });
-  assert.deepEqual(parseGeminiLyrics(reply('{"lines":["[Chorus] Мы летим","  над   Москвой ",""]}')), { ok: true, lines: ['Мы летим', 'над Москвой'] });
-  assert.deepEqual(parseGeminiLyrics(reply('first line\nsecond line')), { ok: true, lines: ['first line', 'second line'] });
+  assert.deepEqual(parseGeminiLyrics(reply('{"lines":["[Chorus] Мы летим","  над   Москвой ",""]}')), { ok: true, lines: ['Мы летим', 'над Москвой'], starts: [null, null] });
+  assert.deepEqual(parseGeminiLyrics(reply('first line\nsecond line')), { ok: true, lines: ['first line', 'second line'], starts: [null, null] });
+  assert.deepEqual(parseGeminiLyrics(reply('{"lines":[{"text":"Мы летим","start":3.5},{"text":"над Москвой","start":6}]}')), { ok: true, lines: ['Мы летим', 'над Москвой'], starts: [3.5, 6] });
+  assert.deepEqual(parseGeminiLyrics(reply('{"lines":[]}')), { ok: true, lines: [], starts: [] });
   assert.equal(parseGeminiLyrics({ candidates: [{ content: { parts: [] }, finishReason: 'RECITATION' }] }).ok, false);
   assert.equal(parseGeminiLyrics({ error: { message: 'quota' } }).ok, false);
   assert.equal(toBase64(new Uint8Array([65, 66, 67])), 'QUJD');
@@ -685,4 +687,16 @@ test('gemini: fragment mode tells the model it is a piece of the song', async ()
   const req = buildGeminiRequest('QQ==', { title: null, artist: null, language: null, draft: null, glossary: [], fragment: true });
   const text = (req.contents[0]!.parts[1] as { text: string }).text;
   assert.ok(text.includes('short fragment'));
+});
+
+test('placeGeminiLines: Gemini times when plausible, otherwise spread over the voiced part', async () => {
+  const { placeGeminiLines } = await import('../src/core/gemini.ts');
+  const a = placeGeminiLines(['one two', 'three four', 'five'], [2, 9, 15], [], 20);
+  assert.deepEqual(a.map((l) => l.start), [2, 9, 15]);
+  assert.ok(a[0]!.end <= 9 && a[2]!.end <= 20);
+  // Times out of order / missing - spread over where Whisper heard a voice.
+  const b = placeGeminiLines(['aaaa', 'bbbb'], [null, 50], [{ start: 4, end: 14 }], 20);
+  assert.equal(b[0]!.start, 4);
+  assert.ok(b[1]!.start > 4 && b[1]!.start < 14);
+  assert.equal(b[0]!.words.length, 1);
 });

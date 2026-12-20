@@ -46,7 +46,10 @@ export function buildGeminiRequest(wavBase64: string, meta: GeminiMeta) {
     );
   }
   if (!meta.language) ctx.push('The song may be in Russian or in English (or mix both): write every word in the language it is actually sung in, in its own alphabet (Cyrillic for Russian). Never translate or transliterate.');
-  ctx.push('Reply with JSON: {"lines": ["first sung line", "second sung line", ...]}.');
+  ctx.push(
+    'Reply with JSON: {"lines": [{"text": "first sung line", "start": 3.2}, ...]}, where start is when the line ' +
+      'begins, in seconds from the beginning of this audio.',
+  );
   const off = (category: string) => ({ category, threshold: 'BLOCK_NONE' });
   return {
     systemInstruction: { parts: [{ text: SYSTEM }] },
@@ -59,7 +62,16 @@ export function buildGeminiRequest(wavBase64: string, meta: GeminiMeta) {
     generationConfig: {
       temperature: 0,
       responseMimeType: 'application/json',
-      responseSchema: { type: 'OBJECT', properties: { lines: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['lines'] },
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          lines: {
+            type: 'ARRAY',
+            items: { type: 'OBJECT', properties: { text: { type: 'STRING' }, start: { type: 'NUMBER' } }, required: ['text'] },
+          },
+        },
+        required: ['lines'],
+      },
       ...(meta.thinking ? { thinkingConfig: { thinkingLevel: meta.thinking } } : {}),
     },
     // Lyrics often contain profanity and violent or sexual words - they must not be blocked.
@@ -72,7 +84,7 @@ export function buildGeminiRequest(wavBase64: string, meta: GeminiMeta) {
   };
 }
 
-export type GeminiParse = { ok: true; lines: string[] } | { ok: false; error: string };
+export type GeminiParse = { ok: true; lines: string[]; starts: (number | null)[] } | { ok: false; error: string };
 
 /** Lyrics lines from a generateContent reply (or the reason there are none). */
 export function parseGeminiLyrics(json: unknown): GeminiParse {
@@ -95,12 +107,66 @@ export function parseGeminiLyrics(json: unknown): GeminiParse {
   }
   const arr = Array.isArray(raw) ? raw : (raw as { lines?: unknown })?.lines;
   if (!Array.isArray(arr)) return { ok: false, error: 'unexpected reply format' };
-  const lines = arr
-    .filter((x): x is string => typeof x === 'string')
-    .map((s) => s.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim()) // drop "[Chorus]" labels
-    .filter(Boolean);
-  if (!lines.length) return { ok: false, error: 'no lines' };
-  return { ok: true, lines };
+  const items = arr
+    .map((x) => (typeof x === 'string' ? { text: x, start: null } : (x as { text?: unknown; start?: unknown })))
+    .map((x) => ({
+      text: typeof x.text === 'string' ? x.text.replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim() : '', // drop "[Chorus]" labels
+      start: typeof x.start === 'number' && Number.isFinite(x.start) ? x.start : null,
+    }))
+    .filter((x) => x.text);
+  // An empty list is a valid answer: nothing is sung in this piece (an instrumental).
+  return { ok: true, lines: items.map((x) => x.text), starts: items.map((x) => x.start) };
+}
+
+/**
+ * Timings for Gemini's lines when they can't be aligned onto Whisper's words (Whisper heard too little or
+ * in the wrong language). Gemini's own start times are used if they are plausible (inside the window and in
+ * order); otherwise the lines are spread over the part of the window where Whisper heard a voice (or the
+ * whole window), in proportion to their length.
+ */
+export function placeGeminiLines(
+  texts: string[],
+  starts: (number | null)[],
+  voiced: { start: number; end: number }[],
+  duration: number,
+): { start: number; end: number; text: string; words: { word: string; start: number; end: number; prob: number }[] }[] {
+  const n = texts.length;
+  if (!n) return [];
+  const ok = starts.map((s, i) => s !== null && s >= 0 && s <= duration && (i === 0 || starts[i - 1] === null || s >= starts[i - 1]!));
+  let t: number[];
+  if (ok.filter(Boolean).length >= Math.ceil(n / 2)) {
+    // Fill the gaps between known starts linearly.
+    t = starts.map((s, i) => (ok[i] ? s! : NaN));
+    for (let i = 0; i < n; i++) {
+      if (!Number.isNaN(t[i]!)) continue;
+      let a = i - 1;
+      while (a >= 0 && Number.isNaN(t[a]!)) a--;
+      let b = i + 1;
+      while (b < n && Number.isNaN(t[b]!)) b++;
+      const from = a >= 0 ? t[a]! : 0;
+      const to = b < n ? t[b]! : duration;
+      t[i] = from + ((to - from) * (i - a)) / (b - a);
+    }
+  } else {
+    const from = voiced.length ? Math.min(...voiced.map((v) => v.start)) : 0;
+    const to = voiced.length ? Math.max(...voiced.map((v) => v.end)) : duration;
+    const w = texts.map((x) => 4 + x.length);
+    const total = w.reduce((a, b) => a + b, 0);
+    let cur = from;
+    t = w.map((wi) => {
+      const s = cur;
+      cur += ((to - from) * wi) / total;
+      return s;
+    });
+  }
+  return texts.map((text, i) => {
+    const start = Math.min(t[i]!, duration);
+    const next = i + 1 < n ? t[i + 1]! : duration;
+    const end = Math.max(start + 0.5, Math.min(next, start + 8, duration));
+    const ws = text.split(/\s+/).filter(Boolean);
+    const step = (end - start) / Math.max(1, ws.length);
+    return { start, end, text, words: ws.map((word, k) => ({ word, start: start + k * step, end: start + (k + 1) * step, prob: 0.6 })) };
+  });
 }
 
 /** Base64 of binary data in chunks (btoa on a huge string would overflow the call stack). */
