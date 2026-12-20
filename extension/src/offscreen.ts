@@ -440,17 +440,27 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 async function transcribe(c: PendingChunk): Promise<TranscribeResponse> {
   const fixed = cfg!.language !== 'auto' ? cfg!.language : lockedLang;
   if (fixed) return transcribeOnce(c, fixed);
+  const countWords = (r: TranscribeResponse) => r.segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0);
+  // A title or artist in Cyrillic: the song is almost certainly Russian.
+  if (/[\u0400-\u04FF]/.test(`${c.hint?.title ?? ''} ${c.hint?.artist ?? ''}`)) {
+    const ru = await transcribeOnce(c, 'ru');
+    if (countWords(ru) >= 4) lockedLang = 'ru';
+    return ru;
+  }
   const res = await transcribeOnce(c, '');
-  const words = res.segments.reduce((n, s) => n + s.text.split(/\s+/).filter(Boolean).length, 0);
+  const words = countWords(res);
+  if (words === 0) return res; // instrumental - decide on the next chunk
   const detected = normLang(res.language);
-  if (detected === 'ru' || detected === 'en') {
-    if (words >= 4) lockedLang = detected; // don't lock the language on a couple of words
+  if (detected === 'ru') {
+    if (words >= 4) lockedLang = 'ru'; // don't lock the language on a couple of words
     return res;
   }
-  if (words === 0) return res; // instrumental - decide on the next chunk
-  const [ru, en] = await Promise.all([transcribeOnce(c, 'ru'), transcribeOnce(c, 'en')]);
+  // Whisper often takes a Russian song for English (the beat, an English intro or ad-libs) and then
+  // writes the whole track in English. Before locking, compare with a Russian pass by confidence.
+  const ru = await transcribeOnce(c, 'ru');
+  const en = detected === 'en' ? res : await transcribeOnce(c, 'en');
   const best = pickByConfidence({ lang: 'ru', res: ru }, { lang: 'en', res: en });
-  lockedLang = best.lang;
+  if (countWords(best.res) >= 4) lockedLang = best.lang;
   return best.res;
 }
 
@@ -578,7 +588,8 @@ async function geminiChunk(c: PendingChunk, whisper: TranscribeResponse) {
       title: c.hint?.title ?? geminiMeta?.title ?? null,
       artist: c.hint?.artist ?? geminiMeta?.artist ?? null,
       glossary: geminiMeta?.glossary ?? [],
-      language: cfg?.language && cfg.language !== 'auto' ? cfg.language : lockedLang,
+      // Only a language the user chose: a wrong guess would make Gemini write the song in that language.
+      language: cfg?.language && cfg.language !== 'auto' ? cfg.language : /[\u0400-\u04FF]/.test(`${c.hint?.title ?? ''} ${c.hint?.artist ?? ''}`) ? 'ru' : null,
       draft: whisper.segments.map((s) => s.text.trim()).join('\n'),
       fragment: true,
     };

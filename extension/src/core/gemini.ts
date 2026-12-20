@@ -45,6 +45,7 @@ export function buildGeminiRequest(wavBase64: string, meta: GeminiMeta) {
         meta.draft.slice(0, 6000),
     );
   }
+  if (!meta.language) ctx.push('The song may be in Russian or in English (or mix both): write every word in the language it is actually sung in, in its own alphabet (Cyrillic for Russian). Never translate or transliterate.');
   ctx.push('Reply with JSON: {"lines": ["first sung line", "second sung line", ...]}.');
   const off = (category: string) => ({ category, threshold: 'BLOCK_NONE' });
   return {

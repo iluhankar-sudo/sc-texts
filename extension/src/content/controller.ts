@@ -561,8 +561,9 @@ export class Controller {
         pos: this.clock.now(wall),
       });
       // Link mode: rewind the track to the start and turn recording on before it starts - so
-      // the first words are not lost. Requires access to the media element (exact time).
-      if (this.state.mode === 'link' && p.exact !== null && !this.safe) this.restartFromZero(wall);
+      // the first words are not lost. Without the exact time (the media element isn't visible yet)
+      // it is done by the player's whole seconds: SoundCloud often resumes a track where it was left.
+      if (this.state.mode === 'link' && !this.safe && (p.exact !== null || (p.pos ?? 0) > 2)) this.restartFromZero(wall);
       else {
         this.newEpoch({ invalidatePrev: true, flush: false });
         if (this.state.mode === 'link') this.armPlayCheck(p);
