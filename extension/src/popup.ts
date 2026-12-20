@@ -432,13 +432,10 @@ async function startLink(e: Event) {
     if (link.path && !skipLookup) {
       const store = await chrome.storage.local.get('results');
       // This track's lyrics already exist - show them without recognition if they can be trusted:
-      // pinned or edited by hand, or found ready with timings (or already synced to the audio).
-      // A previous unpinned recognition is redone (recognition improves over time),
-      // and ready lyrics without timings are synced to the audio - otherwise karaoke would be "approximate".
+      // pinned or edited by hand, or ready lyrics from a lyrics site (with or without timings).
+      // A previous unpinned recognition is redone (recognition improves over time).
       const saved = (store.results as Record<string, SavedResult> | undefined)?.[trackKey(link.path)];
-      const trusted =
-        !!saved &&
-        (saved.pinned || saved.edited || (!!saved.source && saved.source !== 'scan' && (saved.synced !== false || saved.alignedBy === 'audio')));
+      const trusted = !!saved && (saved.pinned || saved.edited || (!!saved.source && saved.source !== 'scan'));
       if (saved && saved.lines.length > 0 && trusted) {
         await chrome.storage.local.set({ lastResult: saved });
         urlInput.value = '';
@@ -457,16 +454,16 @@ async function startLink(e: Event) {
         chrome.runtime.sendMessage({ type: 'LOOKUP_LINK', url: link.url, path: link.path }).catch(() => null),
         new Promise((r) => setTimeout(() => r(null), 12000)),
       ])) as { ok?: boolean; synced?: boolean } | null;
-      // Ready lyrics with timings - done. Without timings they become the base, and the line timings
-      // come from audio recognition (synced at the end of the track).
-      if (found?.ok && found.synced) {
+      // Ready lyrics found (Genius, LRCLIB...) - done, no recognition. Lyrics without timings get
+      // approximate line timing in karaoke.
+      if (found?.ok) {
         urlInput.value = '';
         setNote('');
         busy = false;
         lastKey = '';
         return await refresh();
       }
-      setNote(found?.ok ? t('refSyncScan') : t('noReadyScan'));
+      setNote(t('noReadyScan'));
       render();
     }
     // What is playing in this tab right now?
