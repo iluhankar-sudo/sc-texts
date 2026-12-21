@@ -718,10 +718,16 @@ const isForeign = (t: string) => {
   return !!src && src !== target;
 };
 
-/** The "Translate" button: visible when there are lines on screen not in the browser's language. */
+/**
+ * The "Translate" button: visible when the song is mostly not in the browser's language. A Russian song
+ * with a few English lines (a hook, ad-libs) doesn't count: at least 40% of its letters must be foreign.
+ */
 function renderTranslateButton() {
   const foreign = viewTexts.filter(isForeign);
-  translateBtn.hidden = foreign.length === 0;
+  const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+  const all = viewTexts.reduce((n, s) => n + letters(s), 0);
+  const alien = foreign.reduce((n, s) => n + letters(s), 0);
+  translateBtn.hidden = foreign.length === 0 || all === 0 || alien / all < 0.4;
   // Both buttons don't fit with labels - "Copy" stays an icon.
   copyBtn.classList.toggle('iconOnly', !translateBtn.hidden);
   copyBtn.classList.toggle('tipbtn', !translateBtn.hidden); // no label - a quick tooltip, like the neighbouring buttons
