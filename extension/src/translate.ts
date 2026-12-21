@@ -93,10 +93,12 @@ export async function translateLines(
   tgt: string,
   cfg: Config,
   onProgress?: (p: number) => void,
+  /** The line's language if known more precisely than by alphabet (e.g. Spanish rather than "Latin = English"). */
+  langOf: (t: string) => string | null = detectScriptLang,
 ): Promise<Map<string, string>> {
   const groups = new Map<string, string[]>();
   for (const t of new Set(texts)) {
-    const src = detectScriptLang(t);
+    const src = langOf(t);
     if (!src || src === tgt) continue;
     const g = groups.get(src) ?? [];
     g.push(t);

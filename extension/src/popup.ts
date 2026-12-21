@@ -713,8 +713,35 @@ async function init() {
   requestAnimationFrame(karaokeFrame);
 }
 
+/**
+ * Language of the song's Latin-alphabet lines (English, Spanish, German...), from Chrome's language
+ * detector - the alphabet alone can't tell them apart. Cyrillic lines count as Russian.
+ */
+let latinLang: string | null = null;
+let latinKey = '';
+function detectLatinLang() {
+  const latin = viewTexts.filter((x) => detectScriptLang(x) === 'en').join('\n');
+  if (latin === latinKey) return;
+  latinKey = latin;
+  latinLang = null;
+  if (latin.replace(/[^A-Za-z]/g, '').length < 20) return; // too little to tell - treat as English
+  chrome.i18n.detectLanguage(latin, (r) => {
+    if (latinKey !== latin) return;
+    const top = r?.languages?.[0];
+    latinLang = top && top.language !== 'und' && (r.isReliable || top.percentage >= 70) ? baseLang(top.language) : null;
+    renderTranslateButton();
+  });
+}
+
+/** The line's language: Russian for Cyrillic, the detected song language (default English) for Latin. */
+const lineLang = (t: string): string | null => {
+  const s = detectScriptLang(t);
+  return s === 'en' ? (latinLang ?? 'en') : s;
+};
+
+/** Lines in a language other than the browser's need translating (Russian ones for a Russian browser don't). */
 const isForeign = (t: string) => {
-  const src = detectScriptLang(t);
+  const src = lineLang(t);
   return !!src && src !== target;
 };
 
@@ -723,6 +750,7 @@ const isForeign = (t: string) => {
  * with a few English lines (a hook, ad-libs) doesn't count: at least 40% of its letters must be foreign.
  */
 function renderTranslateButton() {
+  detectLatinLang();
   const foreign = viewTexts.filter(isForeign);
   const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
   const all = viewTexts.reduce((n, s) => n + letters(s), 0);
@@ -758,7 +786,7 @@ async function translateVisible() {
     const res = await translateLines(missing, target, cfg, (p) => {
       trStatus = t('downloadingTranslator', { p: Math.round(p * 100) });
       statusEl.textContent = trStatus;
-    });
+    }, lineLang);
     for (const [k, v] of res) translations.set(k, v);
     missing.forEach((x) => failed.delete(x));
     // Keep the last 3000 translations.
