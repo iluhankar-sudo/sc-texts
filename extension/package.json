@@ -1,6 +1,6 @@
 {
   "name": "soundcloud-ai-lyrics-extension",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Chrome extension: lyrics for SoundCloud tracks - ready-made lyrics or speech recognition, karaoke and translation",
